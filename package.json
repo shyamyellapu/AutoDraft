@@ -20,6 +20,7 @@
     "@types/react": "^18.3.12",
     "@types/react-dom": "^18.3.1",
     "autoprefixer": "^10.4.20",
+    "esbuild": "0.18.20",
     "path-browserify": "^1.0.1",
     "postcss": "^8.4.49",
     "tailwindcss": "^3.4.16",
@@ -27,6 +28,9 @@
     "url": "^0.11.4"
   },
   "manifest": {
+    "content_security_policy": {
+      "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'"
+    },
     "permissions": [
       "storage",
       "offscreen"

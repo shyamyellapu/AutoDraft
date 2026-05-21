@@ -43,6 +43,28 @@ function getOrCreateWorker() {
         return
       }
     }
+    if (data.type === "LOAD_MODEL_DONE") {
+      modelLoaded = true
+      modelLoadPromise = null
+      chrome.storage.local.set({
+        autodraft_model_status: "ready",
+        autodraft_model_progress: 100,
+        autodraft_model_error: null,
+      })
+      try { console.debug('[Offscreen] LOAD_MODEL_DONE -> storage ready') } catch (e) {}
+      return
+    }
+    if (data.type === "LOAD_MODEL_ERROR") {
+      modelLoaded = false
+      modelLoadPromise = null
+      chrome.storage.local.set({
+        autodraft_model_status: "error",
+        autodraft_model_progress: 0,
+        autodraft_model_error: data.error || "Model load failed",
+      })
+      try { console.error('[Offscreen] LOAD_MODEL_ERROR -> storage error', data.error) } catch (e) {}
+      return
+    }
     if (data.type === "PROGRESS") {
       onProgress(data.data)
     }
@@ -77,6 +99,25 @@ function workerCall(msg) {
 function onProgress(d) {
   if (!d?.file) return
 
+  // Persist a short rolling log for diagnostics
+  try {
+    const entry = {
+      ts: Date.now(),
+      file: d.file,
+      status: d.status,
+      loaded: d.loaded || 0,
+      total: d.total || 0,
+    }
+    chrome.storage.local.get(["autodraft_model_logs"], (res) => {
+      try {
+        const list = Array.isArray(res?.autodraft_model_logs) ? res.autodraft_model_logs : []
+        list.push(entry)
+        if (list.length > 50) list.splice(0, list.length - 50)
+        chrome.storage.local.set({ autodraft_model_logs: list }).catch(() => {})
+      } catch (e) {}
+    })
+  } catch (e) {}
+
   if (d.status === "initiate") {
     fileProgressMap.set(d.file, 0)
   } else if (d.status === "progress" && d.total) {
@@ -89,6 +130,7 @@ function onProgress(d) {
       autodraft_model_progress: 100,
       autodraft_model_error: null,
     })
+    try { console.debug('[Offscreen] model ready') } catch (e) {}
     return
   }
 
@@ -103,6 +145,7 @@ function onProgress(d) {
         autodraft_model_progress: avg,
         autodraft_model_error: null,
       })
+      try { console.debug('[Offscreen] progress', avg) } catch (e) {}
     }
   }
 }
@@ -154,9 +197,13 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 
   // ── Generate Text (request/response) ────────────────────────────
   if (message.type === "OFFSCREEN_GENERATE") {
+    console.debug('[Offscreen] OFFSCREEN_GENERATE message received', { hasMessages: !!message.messages, msgLen: message.messages?.length || 0 })
     ;(async () => {
       try {
+        console.debug('[Offscreen] OFFSCREEN_GENERATE: ensuring model loaded...')
         await ensureModelLoaded()
+        console.debug('[Offscreen] Model loaded, calling worker GENERATE')
+        console.debug('[Offscreen] Calling workerCall with GENERATE:', { msgPreview: message.messages?.substring?.(0, 50) })
         const result = await workerCall({
           type: "GENERATE",
           messages: message.messages,
@@ -164,12 +211,16 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
           temperature: message.temperature || 0.8,
           topP: message.topP || 0.9,
         })
+        console.debug('[Offscreen] Worker returned:', { type: result.type, hasText: !!result.text, textLen: result.text?.length || 0, error: result.error })
         if (result.type === "GENERATE_DONE") {
+          console.debug('[Offscreen] SUCCESS: Sending GENERATE_DONE response with text length:', result.text?.length)
           sendResponse({ ok: true, text: result.text ?? "" })
         } else {
+          console.debug('[Offscreen] ERROR: Worker returned non-DONE type:', result.type, result.error)
           sendResponse({ ok: false, error: result.error || "Generation failed" })
         }
       } catch (err) {
+        console.error('[Offscreen] OFFSCREEN_GENERATE exception:', err, err?.stack)
         sendResponse({ ok: false, error: err instanceof Error ? err.message : String(err) })
       }
     })()

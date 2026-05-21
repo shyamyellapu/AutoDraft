@@ -173,8 +173,15 @@ export function getModelStatus(): {
 }
 
 export async function loadModel(): Promise<void> {
-  if (workerModelReady) return
-  if (modelLoadPromise) return modelLoadPromise
+  console.debug('[MODEL] loadModel called')
+  if (workerModelReady) {
+    console.debug('[MODEL] Model already ready')
+    return
+  }
+  if (modelLoadPromise) {
+    console.debug('[MODEL] Model load in progress, waiting...')
+    return modelLoadPromise
+  }
 
   // Check storage first — another context (e.g. the popup) may have already
   // started or finished the download.
@@ -182,9 +189,11 @@ export async function loadModel(): Promise<void> {
     chrome.storage.local.get(["autodraft_model_status", "autodraft_model_error"], resolve),
   )
   const storedStatus: string = stored.autodraft_model_status || "idle"
+  console.debug('[MODEL] Checked storage, status:', storedStatus)
 
   if (storedStatus === "ready") {
     // Already cached — no download needed
+    console.debug('[MODEL] Storage says ready, skipping download')
     workerModelReady = true
     currentStatus = "ready"
     return
@@ -192,12 +201,15 @@ export async function loadModel(): Promise<void> {
 
   if (storedStatus === "loading") {
     // Popup (or another context) is already downloading — just wait for it
+    console.debug('[MODEL] Storage says loading, waiting for download...')
     modelLoadPromise = waitForStorageReady()
       .then(() => {
+        console.debug('[MODEL] waitForStorageReady completed')
         workerModelReady = true
         modelLoadPromise = null
       })
       .catch((err) => {
+        console.error('[MODEL] waitForStorageReady error:', err)
         modelLoadPromise = null
         throw err
       })
@@ -205,15 +217,23 @@ export async function loadModel(): Promise<void> {
   }
 
   // Nothing is loading yet — trigger download via the offscreen document
+  console.debug('[MODEL] Starting new download...')
   loadStarted = true
   updateStorage("loading", 0, null)
 
   modelLoadPromise = (async () => {
     try {
+      console.debug('[MODEL] Ensuring offscreen exists...')
       await ensureOffscreen()
+      console.debug('[MODEL] Sending OFFSCREEN_LOAD_MODEL message...')
       await sendLoadModelToOffscreen()
+      console.debug('[MODEL] OFFSCREEN_LOAD_MODEL sent, waiting for ready...')
       await waitForStorageReady()
+      console.debug('[MODEL] Storage ready, setting workerModelReady=true')
       workerModelReady = true
+    } catch (err) {
+      console.error('[MODEL] loadModel error:', err)
+      throw err
     } finally {
       modelLoadPromise = null
     }
@@ -223,34 +243,73 @@ export async function loadModel(): Promise<void> {
 }
 
 export async function generateText(
-  messages: Array<{ role: string; content: string }>,
+  prompt: string,
   options: { maxTokens?: number; temperature?: number; topP?: number } = {},
 ): Promise<string> {
-  if (!workerModelReady) await loadModel()
+  console.debug('[MODEL] generateText called:', { promptLen: prompt?.length ?? 0, opts: options })
+  const logGen = (entry: Record<string, any>) => {
+    try {
+      const finalEntry = { ...entry, ts: Date.now() }
+      console.debug('[MODEL] logGen:', finalEntry)
+      chrome.storage.local.get(["autodraft_model_logs"], (res) => {
+        try {
+          const arr = Array.isArray(res?.autodraft_model_logs) ? res.autodraft_model_logs : []
+          arr.push(finalEntry)
+          if (arr.length > 150) arr.splice(0, arr.length - 150)
+          chrome.storage.local.set({ autodraft_model_logs: arr }, () => {
+            if (chrome.runtime.lastError) {
+              console.error('[MODEL] Storage set error:', chrome.runtime.lastError)
+            }
+          })
+        } catch (e) {
+          console.error('[MODEL] logGen storage error:', e)
+        }
+      })
+    } catch (e) {
+      console.error('[MODEL] logGen outer error:', e)
+    }
+  }
+
+  logGen({ event: "model_generateText_start", promptLen: prompt?.length ?? 0 })
+  console.debug('[MODEL] Checking if model ready: workerModelReady=', workerModelReady)
+  if (!workerModelReady) {
+    logGen({ event: "model_loading_before_generate" })
+    console.debug('[MODEL] Model not ready, calling loadModel()')
+    await loadModel()
+    console.debug('[MODEL] loadModel() completed')
+  }
 
   currentStatus = "generating"
-
+  // Reflect generating status in storage so UI can update
+  try {
+    chrome.storage.local.set({ autodraft_model_status: "generating" }).catch(() => {})
+  } catch {}
   await ensureOffscreen()
 
   return new Promise<string>((resolve, reject) => {
+    logGen({ event: "model_sendMessage_offscreen" })
     chrome.runtime.sendMessage(
       {
         target: "offscreen",
         type: "OFFSCREEN_GENERATE",
-        messages,
-        maxTokens: options.maxTokens || 60,
-        temperature: options.temperature || 0.8,
-        topP: options.topP || 0.9,
+        messages: prompt,
+        maxTokens: options.maxTokens ?? 60,
+        temperature: options.temperature ?? 0.8,
+        topP: options.topP ?? 0.9,
       },
       (response) => {
         currentStatus = "ready"
+        logGen({ event: "model_response_received", ok: response?.ok, hasError: !!response?.error })
         if (chrome.runtime.lastError) {
+          logGen({ event: "model_ipc_error", error: chrome.runtime.lastError.message })
           reject(new Error(chrome.runtime.lastError.message || "Offscreen IPC failed"))
           return
         }
         if (response?.ok) {
+          logGen({ event: "model_generateText_ok", textLen: response.text?.length ?? 0 })
           resolve(response.text ?? "")
         } else {
+          logGen({ event: "model_generateText_error_response", error: response?.error })
           reject(new Error(response?.error || "Generation failed"))
         }
       },

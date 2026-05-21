@@ -17,10 +17,16 @@ const STATUS_CONFIG: Record<ModelStatus, { label: string; color: string; icon: s
 }
 
 function Popup() {
+  const lastProgressText = (p: number) => {
+    if (p >= 100) return "Finishing..."
+    if (p <= 0) return "Starting..."
+    return "Downloading"
+  }
   const [status, setStatus] = useState<ModelStatus>("idle")
   const [progress, setProgress] = useState(0)
   const [error, setError] = useState<string | null>(null)
   const [enabled, setEnabled] = useState(true)
+  const [logs, setLogs] = useState<any[]>([])
 
   // Keep service worker alive while popup is open
   useEffect(() => {
@@ -32,14 +38,15 @@ function Popup() {
 
   // Sync state with chrome.storage.local
   useEffect(() => {
-    // Get initial state
+    // Get initial state and recent logs
     chrome.storage.local.get(
-      ["autodraft_model_status", "autodraft_model_progress", "autodraft_model_error"],
+      ["autodraft_model_status", "autodraft_model_progress", "autodraft_model_error", "autodraft_model_logs"],
       (res) => {
         if (res) {
           setStatus(res.autodraft_model_status || "idle")
           setProgress(res.autodraft_model_progress || 0)
           setError(res.autodraft_model_error || null)
+          setLogs(Array.isArray(res.autodraft_model_logs) ? res.autodraft_model_logs : [])
         }
       }
     )
@@ -58,6 +65,9 @@ function Popup() {
         }
         if (changes.autodraft_model_error) {
           setError(changes.autodraft_model_error.newValue)
+        }
+        if (changes.autodraft_model_logs) {
+          setLogs(Array.isArray(changes.autodraft_model_logs.newValue) ? changes.autodraft_model_logs.newValue : [])
         }
       }
     }
@@ -81,6 +91,19 @@ function Popup() {
     setStatus("loading")
     setError(null)
     setProgress(0)
+
+    const appendLog = (entry: Record<string, any>) => {
+      try {
+        chrome.storage.local.get(["autodraft_model_logs"], (res) => {
+          const arr = Array.isArray(res?.autodraft_model_logs) ? res!.autodraft_model_logs : []
+          arr.push(entry)
+          if (arr.length > 50) arr.splice(0, arr.length - 50)
+          chrome.storage.local.set({ autodraft_model_logs: arr }).catch(() => {})
+        })
+      } catch {}
+    }
+
+    appendLog({ ts: Date.now(), event: "popup_LOAD_MODEL_start" })
 
     // Persist initial state (coordinates with background service worker)
     chrome.storage.local.set({
@@ -113,6 +136,10 @@ function Popup() {
     }
 
     worker.onmessage = ({ data }: MessageEvent) => {
+      // Persist a log for each worker message we receive in the popup
+      try {
+        appendLog({ ts: Date.now(), event: "worker_message", type: data.type, data: data })
+      } catch {}
       if (data.type === "PROGRESS") {
         const d = data.data
         if (!d?.file) return
@@ -140,6 +167,7 @@ function Popup() {
           autodraft_model_progress: 100,
           autodraft_model_error: null,
         })
+        appendLog({ ts: Date.now(), event: "popup_LOAD_MODEL_done" })
         worker.terminate()
       } else if (data.type === "LOAD_MODEL_ERROR") {
         chrome.storage.local.set({
@@ -147,6 +175,7 @@ function Popup() {
           autodraft_model_progress: 0,
           autodraft_model_error: data.error || "Download failed",
         })
+        appendLog({ ts: Date.now(), event: "popup_LOAD_MODEL_error", error: data.error })
         worker.terminate()
       }
     }
@@ -218,6 +247,10 @@ function Popup() {
                 className="h-full bg-gradient-to-r from-green-500 to-green-400 rounded-full transition-all duration-300"
                 style={{ width: `${progress}%` }}
               />
+              <div className="mt-2 flex items-center justify-between">
+                <div className="text-[11px] text-surface-200/50">{progress}%</div>
+                <div className="text-[11px] text-surface-200/50">{lastProgressText(progress)}</div>
+              </div>
             </div>
           )}
 
@@ -225,6 +258,20 @@ function Popup() {
             <p className="text-[11px] text-red-400 mb-3 bg-red-950/30 rounded-lg p-2">
               {error}
             </p>
+          )}
+
+          {/* Recent logs for diagnostics */}
+          {status === "loading" && logs.length > 0 && (
+            <div className="mt-2 text-[11px] text-surface-200/60 max-h-24 overflow-auto bg-surface-900/20 rounded p-2">
+              {logs.slice(-5).reverse().map((l, i) => (
+                <div key={i} className="mb-1">
+                  <span className="text-surface-300">{new Date(l.ts).toLocaleTimeString()}</span>
+                  <span className="text-surface-200/60"> — {l.file} — {l.status}
+                    {l.total ? ` — ${Math.round((l.loaded || 0) / (l.total || 1) * 100)}%` : ''}
+                  </span>
+                </div>
+              ))}
+            </div>
           )}
 
           {(status === "idle" || status === "error") && (

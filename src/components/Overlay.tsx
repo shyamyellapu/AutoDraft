@@ -17,6 +17,7 @@ interface OverlayProps {
   onGenerate: () => void
   onInsert: (text: string) => void
   onCopy: (text: string) => void
+  logs?: string[]
 }
 
 export const Overlay: React.FC<OverlayProps> = ({
@@ -27,6 +28,7 @@ export const Overlay: React.FC<OverlayProps> = ({
   onGenerate,
   onInsert,
   onCopy,
+  logs = [],
 }) => {
   const [expanded, setExpanded] = useState(false)
   const overlayRef = useRef<HTMLDivElement>(null)
@@ -34,12 +36,17 @@ export const Overlay: React.FC<OverlayProps> = ({
   // Click-outside to collapse
   useEffect(() => {
     const handleClickOutside = (e: MouseEvent) => {
-      if (overlayRef.current && !overlayRef.current.contains(e.target as Node)) {
+      const overlay = overlayRef.current
+      if (!overlay) return
+
+      const path = typeof e.composedPath === "function" ? e.composedPath() : []
+      if (!path.includes(overlay) && !overlay.contains(e.target as Node)) {
         setExpanded(false)
       }
     }
-    document.addEventListener("mousedown", handleClickOutside)
-    return () => document.removeEventListener("mousedown", handleClickOutside)
+    // Use `click` instead of `mousedown` so opening clicks are handled first
+    document.addEventListener("click", handleClickOutside)
+    return () => document.removeEventListener("click", handleClickOutside)
   }, [])
 
   // ESC to close
@@ -144,6 +151,23 @@ export const Overlay: React.FC<OverlayProps> = ({
           </div>
         )}
       </div>
+
+      {/* Recent logs (show when expanded) */}
+      {logs && logs.length > 0 && (
+        <div className="ad-logs-container">
+          <div className="ad-logs-title">Logs</div>
+          <div className="ad-logs-list">
+            {logs
+              .slice(-10)
+              .reverse()
+              .map((line, i) => (
+                <div key={i} className="ad-log-line">
+                  {line}
+                </div>
+              ))}
+          </div>
+        </div>
+      )}
 
       {/* Privacy footer */}
       <div className="ad-footer">

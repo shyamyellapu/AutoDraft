@@ -21,6 +21,7 @@ self.onmessage = async ({ data }) => {
       // Native dynamic import — loads transformers.web.js as a real ES module.
       // Because we're inside a module worker, import() is handled by Chrome's
       // V8 engine directly, not by Parcel's CJS require() shim.
+      console.debug('[Inference Worker] import transformers from', data.transformersUrl)
       const { pipeline, env } = await import(data.transformersUrl)
 
       env.allowLocalModels = false
@@ -33,23 +34,30 @@ self.onmessage = async ({ data }) => {
         env.backends.onnx.wasm.numThreads = 1
       }
 
+      console.debug('[Inference Worker] initializing pipeline...')
       generator = await pipeline(
         "text-generation",
         "onnx-community/SmolLM2-360M-Instruct-ONNX",
         {
           dtype: "q4",
           device: "wasm",
-          progress_callback: (d) => self.postMessage({ type: "PROGRESS", data: d }),
+          progress_callback: (d) => {
+            // Debug log inside the worker for each progress callback
+            try { console.debug('[Inference Worker] progress callback', d) } catch(e){}
+            self.postMessage({ type: "PROGRESS", data: d })
+          },
         },
       )
 
-      self.postMessage({ type: "LOAD_MODEL_DONE", id })
+        console.debug('[Inference Worker] LOAD_MODEL_DONE')
+        self.postMessage({ type: "LOAD_MODEL_DONE", id })
     } catch (err) {
-      self.postMessage({
-        type: "LOAD_MODEL_ERROR",
-        id,
-        error: err instanceof Error ? err.message : String(err),
-      })
+        console.error('[Inference Worker] LOAD_MODEL_ERROR', err)
+        self.postMessage({
+          type: "LOAD_MODEL_ERROR",
+          id,
+          error: err instanceof Error ? err.message : String(err),
+        })
     }
     return
   }
@@ -57,6 +65,7 @@ self.onmessage = async ({ data }) => {
   // ── Generate Text ────────────────────────────────────────────────
   if (type === "GENERATE") {
     if (!generator) {
+      console.warn('[Inference Worker] GENERATE called before model ready')
       self.postMessage({ type: "GENERATE_ERROR", id, error: "Model not loaded" })
       return
     }
@@ -81,8 +90,10 @@ self.onmessage = async ({ data }) => {
         }
       }
 
+      console.debug('[Inference Worker] GENERATE_DONE', { id })
       self.postMessage({ type: "GENERATE_DONE", id, text })
     } catch (err) {
+      console.error('[Inference Worker] GENERATE_ERROR', err)
       self.postMessage({
         type: "GENERATE_ERROR",
         id,

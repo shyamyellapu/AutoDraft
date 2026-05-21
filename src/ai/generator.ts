@@ -16,6 +16,33 @@ export async function generateDrafts(
   messages: Message[],
   contactName: string,
 ): Promise<DraftReply[]> {
+  console.debug('[GEN] generateDrafts called:', { msgCount: messages?.length || 0, contactName })
+  const logDraft = (entry: Record<string, any>) => {
+    try {
+      const finalEntry = { ...entry, ts: Date.now() }
+      console.debug('[GEN] logDraft:', finalEntry)
+      chrome.storage.local.get(["autodraft_model_logs"], (res) => {
+        try {
+          const arr = Array.isArray(res?.autodraft_model_logs) ? res.autodraft_model_logs : []
+          arr.push(finalEntry)
+          if (arr.length > 150) arr.splice(0, arr.length - 150)
+          chrome.storage.local.set({ autodraft_model_logs: arr }, () => {
+            if (chrome.runtime.lastError) {
+              console.error('[GEN] Storage set error:', chrome.runtime.lastError)
+            }
+          })
+        } catch (e) {
+          console.error('[GEN] logDraft storage error:', e)
+        }
+      })
+    } catch (e) {
+      console.error('[GEN] logDraft outer error:', e)
+    }
+  }
+
+  logDraft({ event: "gen_start", msgCount: messages.length, contactName })
+  console.debug('[GEN] generateDrafts: analyzing style...')
+
   // Analyze the contact's messaging style
   const contactMessages = messages.filter((m) => m.sender === "contact")
   const liveProfile = analyzeStyle(
@@ -33,9 +60,13 @@ export async function generateDrafts(
 
   // If model isn't loaded, return template-based fallbacks
   if (!isModelLoaded()) {
+    logDraft({ event: "gen_model_not_loaded", isLoaded: false })
     try {
+      logDraft({ event: "gen_loading_model" })
       await loadModel()
-    } catch {
+      logDraft({ event: "gen_model_loaded_ok" })
+    } catch (err) {
+      logDraft({ event: "gen_model_load_error", error: err instanceof Error ? err.message : String(err) })
       return getFallbackDrafts().map((f) => ({
         ...f,
         confidence: 0.3,
@@ -44,15 +75,19 @@ export async function generateDrafts(
   }
 
   // Generate one draft per tone in parallel
+  logDraft({ event: "gen_generating_drafts", toneCount: TONES.length })
   const drafts = await Promise.allSettled(
     TONES.map(async (tone): Promise<DraftReply> => {
+      logDraft({ event: "gen_draft_start", tone })
       const prompt = buildPrompt(messages, tone, styleProfile)
       try {
+        logDraft({ event: "gen_calling_generateText", tone })
         const text = await generateText(prompt, {
           maxTokens: 60,
           temperature: tone === "funny" ? 0.9 : 0.7,
           topP: 0.9,
         })
+        logDraft({ event: "gen_generateText_ok", tone, textLen: text?.length ?? 0 })
 
         // Clean up the output
         const cleaned = cleanReply(text)
@@ -62,7 +97,8 @@ export async function generateDrafts(
           tone,
           confidence: cleaned ? 0.8 : 0.3,
         }
-      } catch {
+      } catch (err) {
+        logDraft({ event: "gen_generateText_error", tone, error: err instanceof Error ? err.message : String(err) })
         return {
           text: getFallbackForTone(tone),
           tone,
@@ -72,6 +108,7 @@ export async function generateDrafts(
     }),
   )
 
+  logDraft({ event: "gen_done", draftCount: drafts.length })
   return drafts.map((result) =>
     result.status === "fulfilled"
       ? result.value
