@@ -1,0 +1,14 @@
+<!DOCTYPE html>
+<html>
+  <head><meta charset="utf-8" /><title>AutoDraft Offscreen</title></head>
+  <body>
+    <!--
+      This page is loaded as a Chrome MV3 Offscreen Document.
+      It is the ONLY context in the extension where new Worker() is available.
+      The module worker (assets/workers/inference.js) is created here,
+      and it handles all ONNX Runtime WASM operations via native ES import().
+      offscreen.js is a plain ES module — NOT processed by Parcel.
+    -->
+    <script type="module" src="./offscreen.js"></script>
+  </body>
+</html>

@@ -1,0 +1,494 @@
+/* ═══════════════════════════════════════════════════════════════════
+   AutoDraft Overlay — Shadow DOM Isolated Styles
+   All animations use pure CSS keyframes (no Framer Motion).
+   ═══════════════════════════════════════════════════════════════════ */
+
+/* ─── Variables ─────────────────────────────────────────────────── */
+:host {
+  --ad-bg: rgba(15, 23, 42, 0.92);
+  --ad-bg-solid: #0f172a;
+  --ad-surface: rgba(30, 41, 59, 0.85);
+  --ad-surface-hover: rgba(51, 65, 85, 0.9);
+  --ad-border: rgba(100, 116, 139, 0.25);
+  --ad-text: #f1f5f9;
+  --ad-text-muted: #94a3b8;
+  --ad-accent: #22c55e;
+  --ad-accent-glow: rgba(34, 197, 94, 0.25);
+  --ad-warm: #fbbf24;
+  --ad-warm-bg: rgba(251, 191, 36, 0.12);
+  --ad-brief: #3b82f6;
+  --ad-brief-bg: rgba(59, 130, 246, 0.12);
+  --ad-funny: #f472b6;
+  --ad-funny-bg: rgba(244, 114, 182, 0.12);
+  --ad-radius: 14px;
+  --ad-radius-sm: 8px;
+  --ad-shadow: 0 8px 32px rgba(0, 0, 0, 0.4), 0 2px 8px rgba(0, 0, 0, 0.2);
+  --ad-transition: 200ms cubic-bezier(0.4, 0, 0.2, 1);
+  font-family: "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
+}
+
+/* ─── Collapsed Chip ────────────────────────────────────────────── */
+.ad-chip {
+  position: fixed;
+  bottom: 80px;
+  right: 28px;
+  z-index: 99999;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 16px;
+  background: var(--ad-bg);
+  backdrop-filter: blur(20px) saturate(180%);
+  -webkit-backdrop-filter: blur(20px) saturate(180%);
+  border: 1px solid var(--ad-border);
+  border-radius: 50px;
+  color: var(--ad-text);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  box-shadow: var(--ad-shadow);
+  transition: all var(--ad-transition);
+  animation: ad-fadeInUp 0.4s ease-out;
+  user-select: none;
+}
+
+.ad-chip:hover {
+  background: var(--ad-surface-hover);
+  border-color: var(--ad-accent);
+  box-shadow: var(--ad-shadow), 0 0 20px var(--ad-accent-glow);
+  transform: translateY(-2px);
+}
+
+.ad-chip-icon {
+  font-size: 16px;
+  animation: ad-sparkle 2s ease-in-out infinite;
+}
+
+.ad-chip-label {
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.ad-chip-status {
+  font-size: 11px;
+  color: var(--ad-accent);
+  opacity: 0.9;
+  animation: ad-pulse 1.5s ease-in-out infinite;
+}
+
+/* ─── Expanded Overlay ──────────────────────────────────────────── */
+.ad-overlay {
+  position: fixed;
+  bottom: 80px;
+  right: 28px;
+  z-index: 99999;
+  width: 340px;
+  max-height: 480px;
+  display: flex;
+  flex-direction: column;
+  background: var(--ad-bg);
+  backdrop-filter: blur(24px) saturate(180%);
+  -webkit-backdrop-filter: blur(24px) saturate(180%);
+  border: 1px solid var(--ad-border);
+  border-radius: var(--ad-radius);
+  color: var(--ad-text);
+  box-shadow: var(--ad-shadow);
+  overflow: hidden;
+  animation: ad-scaleIn 0.25s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+/* ─── Header ────────────────────────────────────────────────────── */
+.ad-overlay-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--ad-border);
+  background: rgba(15, 23, 42, 0.5);
+}
+
+.ad-overlay-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+.ad-overlay-icon {
+  font-size: 18px;
+}
+
+.ad-overlay-status {
+  font-size: 11px;
+  color: var(--ad-accent);
+  font-weight: 500;
+  padding: 2px 8px;
+  background: var(--ad-accent-glow);
+  border-radius: 20px;
+  animation: ad-pulse 1.5s ease-in-out infinite;
+}
+
+.ad-overlay-actions {
+  display: flex;
+  gap: 4px;
+}
+
+.ad-btn-refresh,
+.ad-btn-close {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ad-text-muted);
+  font-size: 16px;
+  cursor: pointer;
+  transition: all var(--ad-transition);
+}
+
+.ad-btn-refresh:hover,
+.ad-btn-close:hover {
+  background: var(--ad-surface);
+  color: var(--ad-text);
+}
+
+.ad-btn-refresh:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.ad-btn-refresh:active:not(:disabled) {
+  transform: rotate(180deg);
+}
+
+/* ─── Tone Row ──────────────────────────────────────────────────── */
+.ad-tone-row {
+  display: flex;
+  gap: 6px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--ad-border);
+}
+
+.ad-tone-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 10px;
+  border-radius: 20px;
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: capitalize;
+  cursor: pointer;
+  transition: all var(--ad-transition);
+  user-select: none;
+}
+
+.ad-tone-emoji {
+  font-size: 12px;
+}
+
+.ad-tone-label {
+  letter-spacing: 0.03em;
+}
+
+.ad-tone-warm {
+  background: var(--ad-warm-bg);
+  color: var(--ad-warm);
+  border: 1px solid rgba(251, 191, 36, 0.2);
+}
+
+.ad-tone-brief {
+  background: var(--ad-brief-bg);
+  color: var(--ad-brief);
+  border: 1px solid rgba(59, 130, 246, 0.2);
+}
+
+.ad-tone-funny {
+  background: var(--ad-funny-bg);
+  color: var(--ad-funny);
+  border: 1px solid rgba(244, 114, 182, 0.2);
+}
+
+.ad-tone-active {
+  box-shadow: 0 0 8px currentColor;
+}
+
+/* ─── Drafts Container ──────────────────────────────────────────── */
+.ad-drafts-container {
+  flex: 1;
+  overflow-y: auto;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ad-drafts-container::-webkit-scrollbar {
+  width: 4px;
+}
+
+.ad-drafts-container::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.ad-drafts-container::-webkit-scrollbar-thumb {
+  background: var(--ad-border);
+  border-radius: 4px;
+}
+
+/* ─── Draft Card ────────────────────────────────────────────────── */
+.ad-draft-card {
+  padding: 12px;
+  border-radius: var(--ad-radius-sm);
+  background: var(--ad-surface);
+  border: 1px solid var(--ad-border);
+  transition: all var(--ad-transition);
+  animation: ad-slideIn 0.3s ease-out backwards;
+}
+
+.ad-draft-card:hover {
+  border-color: rgba(100, 116, 139, 0.45);
+  transform: translateY(-1px);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.2);
+}
+
+.ad-draft-warm {
+  border-left: 3px solid var(--ad-warm);
+}
+
+.ad-draft-brief {
+  border-left: 3px solid var(--ad-brief);
+}
+
+.ad-draft-funny {
+  border-left: 3px solid var(--ad-funny);
+}
+
+.ad-draft-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  margin-bottom: 6px;
+  opacity: 0.8;
+}
+
+.ad-draft-text {
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--ad-text);
+  margin: 0 0 10px 0;
+  word-break: break-word;
+}
+
+.ad-draft-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.ad-btn-insert,
+.ad-btn-copy {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 10px;
+  border: 1px solid var(--ad-border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ad-text-muted);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all var(--ad-transition);
+  font-family: inherit;
+}
+
+.ad-btn-insert:hover {
+  background: var(--ad-accent);
+  color: #fff;
+  border-color: var(--ad-accent);
+  box-shadow: 0 0 12px var(--ad-accent-glow);
+}
+
+.ad-btn-copy:hover {
+  background: var(--ad-surface-hover);
+  color: var(--ad-text);
+}
+
+/* ─── Empty State ───────────────────────────────────────────────── */
+.ad-empty-state {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  text-align: center;
+}
+
+.ad-empty-state p {
+  font-size: 12px;
+  color: var(--ad-text-muted);
+  line-height: 1.6;
+  margin: 0;
+}
+
+.ad-empty-state kbd {
+  display: inline-block;
+  padding: 2px 6px;
+  background: var(--ad-surface);
+  border: 1px solid var(--ad-border);
+  border-radius: 4px;
+  font-size: 11px;
+  font-family: inherit;
+  color: var(--ad-text);
+}
+
+/* ─── Footer ────────────────────────────────────────────────────── */
+.ad-footer {
+  padding: 8px 16px;
+  border-top: 1px solid var(--ad-border);
+  text-align: center;
+}
+
+.ad-privacy-badge {
+  font-size: 10px;
+  color: var(--ad-text-muted);
+  letter-spacing: 0.03em;
+}
+
+/* ─── Shimmer Loader ────────────────────────────────────────────── */
+.ad-shimmer-container {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ad-shimmer-card {
+  padding: 12px;
+  border-radius: var(--ad-radius-sm);
+  background: var(--ad-surface);
+  border: 1px solid var(--ad-border);
+  animation: ad-shimmerFade 1.2s ease-in-out infinite backwards;
+}
+
+.ad-shimmer-badge {
+  width: 60px;
+  height: 14px;
+  background: linear-gradient(
+    90deg,
+    var(--ad-border) 25%,
+    rgba(100, 116, 139, 0.45) 50%,
+    var(--ad-border) 75%
+  );
+  background-size: 200% 100%;
+  border-radius: 4px;
+  margin-bottom: 10px;
+  animation: ad-shimmerSlide 1.5s ease-in-out infinite;
+}
+
+.ad-shimmer-lines {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.ad-shimmer-line {
+  height: 12px;
+  border-radius: 4px;
+  background: linear-gradient(
+    90deg,
+    var(--ad-border) 25%,
+    rgba(100, 116, 139, 0.45) 50%,
+    var(--ad-border) 75%
+  );
+  background-size: 200% 100%;
+  animation: ad-shimmerSlide 1.5s ease-in-out infinite;
+}
+
+.ad-shimmer-line-long {
+  width: 90%;
+}
+
+.ad-shimmer-line-short {
+  width: 55%;
+}
+
+.ad-shimmer-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.ad-shimmer-btn {
+  width: 70px;
+  height: 26px;
+  border-radius: 6px;
+  background: linear-gradient(
+    90deg,
+    var(--ad-border) 25%,
+    rgba(100, 116, 139, 0.45) 50%,
+    var(--ad-border) 75%
+  );
+  background-size: 200% 100%;
+  animation: ad-shimmerSlide 1.5s ease-in-out infinite;
+}
+
+/* ─── Keyframe Animations ───────────────────────────────────────── */
+@keyframes ad-fadeInUp {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes ad-scaleIn {
+  from {
+    opacity: 0;
+    transform: scale(0.92) translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes ad-slideIn {
+  from {
+    opacity: 0;
+    transform: translateX(-8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes ad-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.6; }
+}
+
+@keyframes ad-sparkle {
+  0%, 100% { transform: scale(1) rotate(0deg); }
+  25% { transform: scale(1.15) rotate(5deg); }
+  75% { transform: scale(0.95) rotate(-3deg); }
+}
+
+@keyframes ad-shimmerSlide {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+
+@keyframes ad-shimmerFade {
+  0%, 100% { opacity: 0.8; }
+  50% { opacity: 0.5; }
+}

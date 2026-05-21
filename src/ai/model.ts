@@ -1,0 +1,265 @@
+/**
+ * AI Model Manager
+ *
+ * MV3 service workers do NOT have the Worker constructor.
+ * Instead, this module delegates all ONNX/WASM operations to an
+ * Offscreen Document (assets/offscreen.html), which is a regular
+ * page context where new Worker() IS available.
+ *
+ * The offscreen document in turn creates assets/workers/inference.js
+ * as a TYPE:MODULE worker. Because that worker is a native ES module,
+ * ONNX Runtime Web's dynamic import() calls work correctly — they
+ * are handled by V8 natively, not converted to require() by Parcel.
+ *
+ * Communication chain:
+ *   Service Worker ──sendMessage──> Offscreen Document ──postMessage──> Module Worker ──import()──> ONNX
+ *
+ * This file keeps the same public API (loadModel, generateText,
+ * isModelLoaded, getModelStatus, updateStorage) so callers don't change.
+ */
+
+import type { ModelStatus } from "~/types"
+
+// ─── In-memory State ──────────────────────────────────────────────
+
+let currentStatus: ModelStatus = "idle"
+let loadError: string | null = null
+let loadProgress = 0
+let loadStarted = false
+
+// True only when the offscreen worker has the model loaded in THIS session.
+// Always starts false after extension restart so we re-load from ONNX cache.
+let workerModelReady = false
+let modelLoadPromise: Promise<void> | null = null
+
+// ─── Storage Helpers ──────────────────────────────────────────────
+
+export function updateStorage(
+  status: ModelStatus,
+  progress: number,
+  error: string | null,
+) {
+  currentStatus = status
+  loadProgress = progress
+  loadError = error
+
+  chrome.storage.local
+    .set({
+      autodraft_model_status: status,
+      autodraft_model_progress: progress,
+      autodraft_model_error: error,
+    })
+    .catch(() => {})
+}
+
+// Keep currentStatus in sync when the offscreen document writes to storage directly.
+try {
+  chrome.storage.onChanged.addListener((changes) => {
+    if (changes.autodraft_model_status) {
+      currentStatus = changes.autodraft_model_status.newValue as ModelStatus
+    }
+    if (changes.autodraft_model_progress) {
+      loadProgress = changes.autodraft_model_progress.newValue
+    }
+    if (changes.autodraft_model_error !== undefined) {
+      loadError = changes.autodraft_model_error.newValue ?? null
+    }
+  })
+} catch {}
+
+// Restore state from storage on service-worker (re)start.
+try {
+  chrome.storage.local.get(
+    ["autodraft_model_status", "autodraft_model_progress", "autodraft_model_error"],
+    (res) => {
+      if (res) {
+        currentStatus = res.autodraft_model_status || "idle"
+        loadProgress = res.autodraft_model_progress || 0
+        loadError = res.autodraft_model_error || null
+
+        // If the extension was killed mid-download, reset so the user can retry.
+        // Guard: don't reset if loadModel() already started in this wake cycle.
+        if (currentStatus === "loading" && !loadStarted) {
+          updateStorage("idle", 0, "Download interrupted. Please try again.")
+        }
+      }
+    },
+  )
+} catch {}
+
+// ─── Offscreen Document Management ───────────────────────────────
+
+/** Ensures the offscreen document exists. Creates it if not. */
+async function ensureOffscreen(): Promise<void> {
+  // chrome.offscreen is MV3-only; guard for safety
+  const offscreen = (chrome as any).offscreen
+  if (!offscreen) return
+
+  const has = await offscreen.hasDocument()
+  if (!has) {
+    await offscreen.createDocument({
+      url: chrome.runtime.getURL("assets/offscreen.html"),
+      reasons: ["WORKERS"],
+      justification: "Running ONNX model inference in a module web worker",
+    })
+    // Give the page a moment to register its chrome.runtime.onMessage listener.
+    await new Promise<void>((r) => setTimeout(r, 150))
+  }
+}
+
+/**
+ * Sends OFFSCREEN_LOAD_MODEL and waits for an acknowledgment.
+ * Retries up to 5 times with back-off (the offscreen may still be initializing).
+ */
+async function sendLoadModelToOffscreen(): Promise<void> {
+  for (let attempt = 0; attempt < 5; attempt++) {
+    if (attempt > 0) await new Promise<void>((r) => setTimeout(r, 300 * attempt))
+
+    const acked = await new Promise<boolean>((resolve) => {
+      chrome.runtime.sendMessage(
+        { target: "offscreen", type: "OFFSCREEN_LOAD_MODEL" },
+        (resp) => {
+          if (chrome.runtime.lastError || !resp?.ack) resolve(false)
+          else resolve(true)
+        },
+      )
+    })
+
+    if (acked) return
+  }
+  throw new Error("Offscreen document did not acknowledge LOAD_MODEL after 5 attempts")
+}
+
+/** Returns a promise that resolves/rejects based on storage status changes. */
+function waitForStorageReady(): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const TIMEOUT_MS = 10 * 60 * 1000 // 10 min max (large model download)
+    const timer = setTimeout(() => {
+      chrome.storage.onChanged.removeListener(listener)
+      reject(new Error("Model load timed out"))
+    }, TIMEOUT_MS)
+
+    function finish(status: string, error?: string) {
+      clearTimeout(timer)
+      chrome.storage.onChanged.removeListener(listener)
+      if (status === "ready") resolve()
+      else reject(new Error(error || "Model load failed"))
+    }
+
+    const listener = (changes: Record<string, chrome.storage.StorageChange>) => {
+      const s = changes.autodraft_model_status?.newValue
+      if (s === "ready") finish("ready")
+      else if (s === "error") finish("error", changes.autodraft_model_error?.newValue)
+    }
+    chrome.storage.onChanged.addListener(listener)
+
+    // Immediate check in case it already resolved (or errored)
+    chrome.storage.local.get("autodraft_model_status", (res) => {
+      const s: string = res.autodraft_model_status
+      if (s === "ready") finish("ready")
+      else if (s === "error") finish("error", loadError || undefined)
+    })
+  })
+}
+
+// ─── Public API ───────────────────────────────────────────────────
+
+export function getModelStatus(): {
+  status: ModelStatus
+  progress: number
+  error: string | null
+} {
+  return { status: currentStatus, progress: loadProgress, error: loadError }
+}
+
+export async function loadModel(): Promise<void> {
+  if (workerModelReady) return
+  if (modelLoadPromise) return modelLoadPromise
+
+  // Check storage first — another context (e.g. the popup) may have already
+  // started or finished the download.
+  const stored = await new Promise<Record<string, any>>((resolve) =>
+    chrome.storage.local.get(["autodraft_model_status", "autodraft_model_error"], resolve),
+  )
+  const storedStatus: string = stored.autodraft_model_status || "idle"
+
+  if (storedStatus === "ready") {
+    // Already cached — no download needed
+    workerModelReady = true
+    currentStatus = "ready"
+    return
+  }
+
+  if (storedStatus === "loading") {
+    // Popup (or another context) is already downloading — just wait for it
+    modelLoadPromise = waitForStorageReady()
+      .then(() => {
+        workerModelReady = true
+        modelLoadPromise = null
+      })
+      .catch((err) => {
+        modelLoadPromise = null
+        throw err
+      })
+    return modelLoadPromise
+  }
+
+  // Nothing is loading yet — trigger download via the offscreen document
+  loadStarted = true
+  updateStorage("loading", 0, null)
+
+  modelLoadPromise = (async () => {
+    try {
+      await ensureOffscreen()
+      await sendLoadModelToOffscreen()
+      await waitForStorageReady()
+      workerModelReady = true
+    } finally {
+      modelLoadPromise = null
+    }
+  })()
+
+  return modelLoadPromise
+}
+
+export async function generateText(
+  messages: Array<{ role: string; content: string }>,
+  options: { maxTokens?: number; temperature?: number; topP?: number } = {},
+): Promise<string> {
+  if (!workerModelReady) await loadModel()
+
+  currentStatus = "generating"
+
+  await ensureOffscreen()
+
+  return new Promise<string>((resolve, reject) => {
+    chrome.runtime.sendMessage(
+      {
+        target: "offscreen",
+        type: "OFFSCREEN_GENERATE",
+        messages,
+        maxTokens: options.maxTokens || 60,
+        temperature: options.temperature || 0.8,
+        topP: options.topP || 0.9,
+      },
+      (response) => {
+        currentStatus = "ready"
+        if (chrome.runtime.lastError) {
+          reject(new Error(chrome.runtime.lastError.message || "Offscreen IPC failed"))
+          return
+        }
+        if (response?.ok) {
+          resolve(response.text ?? "")
+        } else {
+          reject(new Error(response?.error || "Generation failed"))
+        }
+      },
+    )
+  })
+}
+
+export function isModelLoaded(): boolean {
+  return workerModelReady
+}
+
+
