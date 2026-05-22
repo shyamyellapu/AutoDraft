@@ -14,10 +14,11 @@ interface OverlayProps {
   drafts: DraftReply[]
   isLoading: boolean
   modelStatus: ModelStatus
+  noMessages: boolean
+  generateError?: string | null
   onGenerate: () => void
   onInsert: (text: string) => void
   onCopy: (text: string) => void
-  logs?: string[]
 }
 
 export const Overlay: React.FC<OverlayProps> = ({
@@ -25,10 +26,11 @@ export const Overlay: React.FC<OverlayProps> = ({
   drafts,
   isLoading,
   modelStatus,
+  noMessages,
+  generateError,
   onGenerate,
   onInsert,
   onCopy,
-  logs = [],
 }) => {
   const [expanded, setExpanded] = useState(false)
   const overlayRef = useRef<HTMLDivElement>(null)
@@ -58,7 +60,8 @@ export const Overlay: React.FC<OverlayProps> = ({
     return () => document.removeEventListener("keydown", handleKeyDown)
   }, [])
 
-  const handleChipClick = useCallback(() => {
+  const handleChipClick = useCallback((e: React.MouseEvent) => {
+    e.stopPropagation()
     setExpanded(true)
     if (drafts.length === 0 && !isLoading) {
       onGenerate()
@@ -95,7 +98,7 @@ export const Overlay: React.FC<OverlayProps> = ({
 
   // ── Expanded Overlay ───────────────────────────────────────
   return (
-    <div ref={overlayRef} className="ad-overlay">
+    <div ref={overlayRef} className="ad-overlay" onClick={(e) => e.stopPropagation()}>
       {/* Header */}
       <div className="ad-overlay-header">
         <div className="ad-overlay-title">
@@ -134,7 +137,16 @@ export const Overlay: React.FC<OverlayProps> = ({
       {/* Draft cards or loading state */}
       <div className="ad-drafts-container">
         {isLoading ? (
-          <ShimmerLoader />
+          <>
+            <ShimmerLoader />
+            <p className="ad-loading-hint">
+              {modelStatus === "loading"
+                ? "Loading AI model from cache, please wait…"
+                : modelStatus === "generating"
+                  ? "Generating your replies…"
+                  : "Warming up AI model…"}
+            </p>
+          </>
         ) : drafts.length > 0 ? (
           drafts.map((draft, i) => (
             <DraftCard
@@ -145,29 +157,28 @@ export const Overlay: React.FC<OverlayProps> = ({
               index={i}
             />
           ))
+        ) : generateError ? (
+          <div className="ad-empty-state">
+            <p className="ad-error-msg">{generateError}</p>
+            <p><small>Check that WhatsApp is open with messages, then click&nbsp;<kbd>↻</kbd> to retry.</small></p>
+          </div>
+        ) : noMessages ? (
+          <div className="ad-empty-state">
+            <p>No messages found.<br />Open a WhatsApp chat first, then click&nbsp;<kbd>↻</kbd>.</p>
+          </div>
         ) : (
           <div className="ad-empty-state">
-            <p>Click the refresh button or press <kbd>Alt+R</kbd> to generate replies</p>
+            {messages.length > 0 ? (
+              <p>
+                <strong>{messages.length}</strong> message{messages.length > 1 ? "s" : ""} ready
+                &nbsp;— click <kbd>↻</kbd> or press <kbd>Alt+R</kbd>
+              </p>
+            ) : (
+              <p>Click <kbd>↻</kbd> or press <kbd>Alt+R</kbd> to generate replies</p>
+            )}
           </div>
         )}
       </div>
-
-      {/* Recent logs (show when expanded) */}
-      {logs && logs.length > 0 && (
-        <div className="ad-logs-container">
-          <div className="ad-logs-title">Logs</div>
-          <div className="ad-logs-list">
-            {logs
-              .slice(-10)
-              .reverse()
-              .map((line, i) => (
-                <div key={i} className="ad-log-line">
-                  {line}
-                </div>
-              ))}
-          </div>
-        </div>
-      )}
 
       {/* Privacy footer */}
       <div className="ad-footer">

@@ -74,46 +74,44 @@ export async function generateDrafts(
     }
   }
 
-  // Generate one draft per tone in parallel
+  // Generate one draft per tone SEQUENTIALLY.
+  // ONNX WASM is single-threaded; firing all three calls with Promise.allSettled
+  // causes concurrent invocations on the same pipeline instance, which can corrupt
+  // internal state and produce silent failures or empty output.
   logDraft({ event: "gen_generating_drafts", toneCount: TONES.length })
-  const drafts = await Promise.allSettled(
-    TONES.map(async (tone): Promise<DraftReply> => {
-      logDraft({ event: "gen_draft_start", tone })
-      const prompt = buildPrompt(messages, tone, styleProfile)
-      try {
-        logDraft({ event: "gen_calling_generateText", tone })
-        const text = await generateText(prompt, {
-          maxTokens: 60,
-          temperature: tone === "funny" ? 0.9 : 0.7,
-          topP: 0.9,
-        })
-        logDraft({ event: "gen_generateText_ok", tone, textLen: text?.length ?? 0 })
+  const drafts: DraftReply[] = []
+  for (const tone of TONES) {
+    logDraft({ event: "gen_draft_start", tone })
+    const prompt = buildPrompt(messages, tone, styleProfile)
+    try {
+      logDraft({ event: "gen_calling_generateText", tone })
+      const text = await generateText(prompt, {
+        maxTokens: 60,
+        temperature: tone === "funny" ? 0.9 : 0.7,
+        topP: 0.9,
+      })
+      logDraft({ event: "gen_generateText_ok", tone, textLen: text?.length ?? 0 })
 
-        // Clean up the output
-        const cleaned = cleanReply(text)
+      // Clean up the output
+      const cleaned = cleanReply(text)
 
-        return {
-          text: cleaned || getFallbackForTone(tone),
-          tone,
-          confidence: cleaned ? 0.8 : 0.3,
-        }
-      } catch (err) {
-        logDraft({ event: "gen_generateText_error", tone, error: err instanceof Error ? err.message : String(err) })
-        return {
-          text: getFallbackForTone(tone),
-          tone,
-          confidence: 0.2,
-        }
-      }
-    }),
-  )
+      drafts.push({
+        text: cleaned || getFallbackForTone(tone),
+        tone,
+        confidence: cleaned ? 0.8 : 0.3,
+      })
+    } catch (err) {
+      logDraft({ event: "gen_generateText_error", tone, error: err instanceof Error ? err.message : String(err) })
+      drafts.push({
+        text: getFallbackForTone(tone),
+        tone,
+        confidence: 0.2,
+      })
+    }
+  }
 
   logDraft({ event: "gen_done", draftCount: drafts.length })
-  return drafts.map((result) =>
-    result.status === "fulfilled"
-      ? result.value
-      : { text: "Something went wrong", tone: "warm" as ToneType, confidence: 0 },
-  )
+  return drafts
 }
 
 function cleanReply(text: string): string {

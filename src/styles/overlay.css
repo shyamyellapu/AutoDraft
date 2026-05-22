@@ -324,10 +324,12 @@
 /* ─── Empty State ───────────────────────────────────────────────── */
 .ad-empty-state {
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
   padding: 24px;
   text-align: center;
+  gap: 6px;
 }
 
 .ad-empty-state p {
@@ -335,6 +337,12 @@
   color: var(--ad-text-muted);
   line-height: 1.6;
   margin: 0;
+}
+
+.ad-empty-state .ad-error-msg {
+  color: #e05050;
+  font-weight: 500;
+  font-size: 12px;
 }
 
 .ad-empty-state kbd {
@@ -346,6 +354,21 @@
   font-size: 11px;
   font-family: inherit;
   color: var(--ad-text);
+}
+
+/* ─── Loading Hint (shown below shimmer) ────────────────────────── */
+.ad-loading-hint {
+  text-align: center;
+  font-size: 11px;
+  color: var(--ad-text-muted);
+  padding: 8px 16px 4px;
+  margin: 0;
+  animation: ad-pulse 1.8s ease-in-out infinite;
+}
+
+@keyframes ad-pulse {
+  0%, 100% { opacity: 0.6; }
+  50% { opacity: 1; }
 }
 
 /* ─── Footer ────────────────────────────────────────────────────── */

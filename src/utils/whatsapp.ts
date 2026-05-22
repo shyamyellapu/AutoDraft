@@ -13,17 +13,31 @@ export function insertTextIntoWhatsApp(text: string): boolean {
     '[data-testid="conversation-compose-box-input"]',
   )
 
-  // Strategy 2: footer contenteditable
+  // Strategy 2: footer contenteditable with role
   if (!input) {
     input = document.querySelector<HTMLElement>(
       'footer [contenteditable="true"][role="textbox"]',
     )
   }
 
-  // Strategy 3: any contenteditable in the compose area
+  // Strategy 3: compose-box data-testid
   if (!input) {
     input = document.querySelector<HTMLElement>(
       '[data-testid="compose-box"] [contenteditable="true"]',
+    )
+  }
+
+  // Strategy 4: main footer contenteditable
+  if (!input) {
+    input = document.querySelector<HTMLElement>(
+      '#main footer [contenteditable="true"]',
+    )
+  }
+
+  // Strategy 5: broadest fallback — any textbox contenteditable in #main
+  if (!input) {
+    input = document.querySelector<HTMLElement>(
+      '#main [contenteditable="true"][role="textbox"]',
     )
   }
 
@@ -36,25 +50,31 @@ export function insertTextIntoWhatsApp(text: string): boolean {
     // Focus the input
     input.focus()
 
-    // Clear existing content
+    // Place cursor at the end of the content
+    const range = document.createRange()
+    range.selectNodeContents(input)
+    range.collapse(false)
     const selection = window.getSelection()
     if (selection) {
-      selection.selectAllChildren(input)
-      selection.collapseToEnd()
+      selection.removeAllRanges()
+      selection.addRange(range)
     }
 
     // Use execCommand for contenteditable (triggers React's onChange)
-    document.execCommand("insertText", false, text)
+    const inserted = document.execCommand("insertText", false, text)
 
-    // Dispatch input event as backup
-    input.dispatchEvent(
-      new InputEvent("input", {
-        bubbles: true,
-        cancelable: true,
-        inputType: "insertText",
-        data: text,
-      }),
-    )
+    if (!inserted) {
+      // Fallback: set textContent and dispatch input event
+      input.textContent = text
+      input.dispatchEvent(
+        new InputEvent("input", {
+          bubbles: true,
+          cancelable: true,
+          inputType: "insertText",
+          data: text,
+        }),
+      )
+    }
 
     return true
   } catch (err) {

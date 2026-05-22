@@ -37,6 +37,8 @@ const WhatsAppOverlay: React.FC = () => {
   const [drafts, setDrafts] = useState<DraftReply[]>([])
   const [isLoading, setIsLoading] = useState(false)
   const [modelStatus, setModelStatus] = useState<ModelStatus>("idle")
+  const [noMessages, setNoMessages] = useState(false)
+  const [generateError, setGenerateError] = useState<string | null>(null)
   const [logs, setLogs] = useState<any[]>([])
   const [isOnWhatsApp, setIsOnWhatsApp] = useState(false)
   const [isEnabled, setIsEnabled] = useState(true)
@@ -81,6 +83,41 @@ const WhatsAppOverlay: React.FC = () => {
     observer.start()
     observerRef.current = observer
     return () => observer.stop()
+  }, [isOnWhatsApp])
+
+  // ── Pre-warm model when chat becomes active ────────────────
+  // This ensures the offscreen worker starts loading from ONNX cache early
+  // so generation is fast by the time the user clicks refresh.
+  useEffect(() => {
+    if (!isOnWhatsApp) return
+    chrome.runtime.sendMessage({ type: "WARMUP_MODEL" }, () => {
+      if (chrome.runtime.lastError) { /* non-fatal */ }
+    })
+  }, [isOnWhatsApp])
+
+  // ── Proactive message polling ──────────────────────────────
+  // The ChatObserver only fires on mutations. If WhatsApp hasn't rendered
+  // the header yet on init, messages stay empty. Poll until we find some.
+  useEffect(() => {
+    if (!isOnWhatsApp) return
+
+    const tryExtract = () => {
+      const fresh = extractMessages()
+      if (fresh.length > 0) {
+        const contactName = getActiveContactName()
+        setMessages((prev) => {
+          if (prev.length > 0) return prev // already populated
+          return fresh.map((m) => ({
+            ...m,
+            contactName: m.sender === "contact" ? contactName : undefined,
+          }))
+        })
+      }
+    }
+
+    tryExtract() // immediate attempt
+    const poll = setInterval(tryExtract, 2000)
+    return () => clearInterval(poll)
   }, [isOnWhatsApp])
 
   // ── Read settings (enable/disable overlay) ─────────────────
@@ -192,12 +229,31 @@ const WhatsAppOverlay: React.FC = () => {
 
   // ── Generate Drafts ────────────────────────────────────────
   const handleGenerate = useCallback(() => {
-    console.debug('[CS] handleGenerate called', { msgLen: messages.length, isLoading })
-    if (messages.length === 0 || isLoading) {
-      console.debug('[CS] handleGenerate early return: no messages or already loading')
+    if (isLoading) return
+    setGenerateError(null)
+
+    // If the observer hasn't populated messages yet, try a fresh DOM extraction now
+    let msgsToSend = messages
+    if (msgsToSend.length === 0) {
+      const fresh = extractMessages()
+      if (fresh.length > 0) {
+        const name = getActiveContactName()
+        msgsToSend = fresh.map((m) => ({
+          ...m,
+          contactName: m.sender === "contact" ? name : undefined,
+        }))
+        setMessages(msgsToSend)
+      }
+    }
+
+    console.debug('[CS] handleGenerate called', { msgLen: msgsToSend.length, isLoading })
+    if (msgsToSend.length === 0) {
+      console.debug('[CS] handleGenerate: no messages found in DOM')
+      setNoMessages(true)
       return
     }
 
+    setNoMessages(false)
     setIsLoading(true)
     const contactName = getActiveContactName()
     const appendLog = (entry: Record<string, any>) => {
@@ -223,23 +279,24 @@ const WhatsAppOverlay: React.FC = () => {
       }
     }
 
-    appendLog({ event: "cs_generate_start", msgCount: messages.length, contactName })
+    appendLog({ event: "cs_generate_start", msgCount: msgsToSend.length, contactName })
 
     let responded = false
     const timeout = setTimeout(() => {
       if (!responded) {
         responded = true
         setIsLoading(false)
+        setGenerateError("Timed out waiting for model. It may still be loading — try again in a moment.")
         appendLog({ event: "cs_generate_timeout", contactName })
-        console.warn("[CS] GENERATE_REPLIES timed out after 60s")
+        console.warn("[CS] GENERATE_REPLIES timed out after 180s")
       }
-    }, 60000)
+    }, 180000)
 
-    console.debug('[CS] Sending GENERATE_REPLIES message...', { msgCount: messages.length })
+    console.debug('[CS] Sending GENERATE_REPLIES message...', { msgCount: msgsToSend.length })
     chrome.runtime.sendMessage(
       {
         type: "GENERATE_REPLIES",
-        messages,
+        messages: msgsToSend,
         contactName,
       },
       (response) => {
@@ -251,24 +308,27 @@ const WhatsAppOverlay: React.FC = () => {
         if (chrome.runtime.lastError) {
           appendLog({ event: "cs_generate_ipc_error", error: chrome.runtime.lastError.message })
           console.error('[CS] IPC error:', chrome.runtime.lastError)
+          setGenerateError("Communication error — please try again.")
           return
         }
         
         appendLog({ event: "cs_generate_response_received", hasResponse: !!response, hasDrafts: response?.drafts?.length > 0, hasError: !!response?.error })
         if (response?.drafts?.length > 0) {
           appendLog({ event: "cs_generate_success", draftCount: response.drafts.length })
+          setGenerateError(null)
           setDrafts(response.drafts)
-          saveCachedDrafts(contactName, messages, response.drafts).catch((err) => {
+          saveCachedDrafts(contactName, msgsToSend, response.drafts).catch((err) => {
             appendLog({ event: "cs_save_cache_error", error: err instanceof Error ? err.message : String(err) })
           })
         }
         if (response?.error) {
           appendLog({ event: "cs_generate_response_error", error: response.error })
           console.warn("[CS] Generation error:", response.error)
+          setGenerateError("Generation failed: " + response.error)
         }
       },
     )
-  }, [messages, isLoading])
+  }, [messages, isLoading, setMessages])
 
   // ── Insert into WhatsApp ───────────────────────────────────
   const handleInsert = useCallback((text: string) => {
@@ -293,7 +353,8 @@ const WhatsAppOverlay: React.FC = () => {
       drafts={drafts}
       isLoading={isLoading}
       modelStatus={modelStatus}
-      logs={logs}
+      noMessages={noMessages}
+      generateError={generateError}
       onGenerate={handleGenerate}
       onInsert={handleInsert}
       onCopy={handleCopy}

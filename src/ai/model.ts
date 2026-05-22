@@ -89,22 +89,34 @@ try {
 
 // ─── Offscreen Document Management ───────────────────────────────
 
-/** Ensures the offscreen document exists. Creates it if not. */
+// Deduplicate concurrent ensureOffscreen() calls to avoid racing on createDocument().
+let _ensureOffscreenPromise: Promise<void> | null = null
+
+/** Ensures the offscreen document exists. Creates it if not. Thread-safe. */
 async function ensureOffscreen(): Promise<void> {
-  // chrome.offscreen is MV3-only; guard for safety
+  if (_ensureOffscreenPromise) return _ensureOffscreenPromise
+
   const offscreen = (chrome as any).offscreen
   if (!offscreen) return
 
-  const has = await offscreen.hasDocument()
-  if (!has) {
-    await offscreen.createDocument({
-      url: chrome.runtime.getURL("assets/offscreen.html"),
-      reasons: ["WORKERS"],
-      justification: "Running ONNX model inference in a module web worker",
-    })
-    // Give the page a moment to register its chrome.runtime.onMessage listener.
-    await new Promise<void>((r) => setTimeout(r, 150))
-  }
+  _ensureOffscreenPromise = (async () => {
+    try {
+      const has = await offscreen.hasDocument()
+      if (!has) {
+        await offscreen.createDocument({
+          url: chrome.runtime.getURL("assets/offscreen.html"),
+          reasons: ["WORKERS"],
+          justification: "Running ONNX model inference in a module web worker",
+        })
+        // Give the page a moment to register its chrome.runtime.onMessage listener.
+        await new Promise<void>((r) => setTimeout(r, 150))
+      }
+    } finally {
+      _ensureOffscreenPromise = null
+    }
+  })()
+
+  return _ensureOffscreenPromise
 }
 
 /**
@@ -191,11 +203,27 @@ export async function loadModel(): Promise<void> {
   const storedStatus: string = stored.autodraft_model_status || "idle"
   console.debug('[MODEL] Checked storage, status:', storedStatus)
 
-  if (storedStatus === "ready") {
-    // Already cached — no download needed
-    console.debug('[MODEL] Storage says ready, skipping download')
+  if (storedStatus === "ready" || storedStatus === "generating") {
+    // Model is cached (or was mid-generation when SW restarted) — treat as ready.
+    // "generating" can get stuck in storage if the SW was killed during a prior run.
+    console.debug('[MODEL] Storage says ready/generating, pre-warming offscreen in background')
     workerModelReady = true
     currentStatus = "ready"
+    // CRITICAL FIX: Fire-and-forget offscreen warm-up.
+    // Without this, every MV3 service-worker restart leaves the offscreen with
+    // modelLoaded=false. The first OFFSCREEN_GENERATE then has to reload ~200 MB
+    // from ONNX cache (60-120 s) while the content-script 60 s timeout fires.
+    // Starting the load here gives it a head-start before generateText() is called.
+    ;(async () => {
+      try {
+        await ensureOffscreen()
+        await sendLoadModelToOffscreen()
+        console.debug('[MODEL] Background offscreen warm-up complete')
+      } catch (e) {
+        // Non-fatal: generateText() will call ensureModelLoaded() inline if needed.
+        console.debug('[MODEL] Background offscreen warm-up skipped:', e)
+      }
+    })()
     return
   }
 
@@ -243,10 +271,11 @@ export async function loadModel(): Promise<void> {
 }
 
 export async function generateText(
-  prompt: string,
+  prompt: string | Array<{ role: string; content: string }>,
   options: { maxTokens?: number; temperature?: number; topP?: number } = {},
 ): Promise<string> {
-  console.debug('[MODEL] generateText called:', { promptLen: prompt?.length ?? 0, opts: options })
+  const promptLen = Array.isArray(prompt) ? prompt.length : prompt?.length ?? 0
+  console.debug('[MODEL] generateText called:', { promptLen, opts: options })
   const logGen = (entry: Record<string, any>) => {
     try {
       const finalEntry = { ...entry, ts: Date.now() }
@@ -299,6 +328,11 @@ export async function generateText(
       },
       (response) => {
         currentStatus = "ready"
+        // Reset storage status so the next loadModel() call sees "ready" and
+        // skips the expensive re-download path (otherwise it gets stuck on "generating").
+        try {
+          chrome.storage.local.set({ autodraft_model_status: "ready", autodraft_model_progress: 100 }).catch(() => {})
+        } catch {}
         logGen({ event: "model_response_received", ok: response?.ok, hasError: !!response?.error })
         if (chrome.runtime.lastError) {
           logGen({ event: "model_ipc_error", error: chrome.runtime.lastError.message })
